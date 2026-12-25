@@ -1,0 +1,2 @@
+// zorblaxgradle
+plugins { java }

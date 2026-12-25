@@ -1,0 +1,41 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CodeTrailForgeAI — Repository Assistant</title>
+<link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script>
+</head>
+<body>
+<div class="shell">
+  <aside class="sidebar">
+    <div class="brand"><div class="logo">G<span>↗</span></div><div><strong>CodeTrailForgeAI</strong><small>Local-first code intelligence</small></div></div>
+    <div class="eyebrow">WORKSPACE</div>
+    <button class="nav active" data-tab="chat"><span>◈</span> Ask repository</button>
+    <button class="nav" data-tab="files"><span>▤</span> Source files</button>
+    <button class="nav" data-tab="commits"><span>⑂</span> Git history</button>
+    <div class="sidebar-bottom"><span class="dot"></span> Local index &amp; embeddings<br><small>Search only needs no API key</small></div>
+  </aside>
+  <main>
+    <header class="topbar"><div><span class="eyebrow">REPOSITORY ASSISTANT</span><h1>Understand your codebase.</h1></div><span class="local"><span class="dot"></span> Local index</span></header>
+    <section class="setup card">
+      <div class="section-heading"><div><h2>Repository workspace</h2><p>Index a local project or explore the built-in example.</p></div><span id="indexState" class="pill neutral">Not indexed</span></div>
+      <form id="indexForm"><label for="path">Local repository folder</label><div class="form-row"><input id="path" placeholder="/Users/yourname/projects/order-service" autocomplete="off" required><button class="primary" id="indexBtn">Index repository</button></div><div class="options"><label class="check"><input type="checkbox" id="semantic"> Enable semantic search <span class="muted">(requires nomic-embed-text)</span></label><button type="button" class="secondary" id="demoBtn">Load sample repository</button></div></form>
+      <div id="indexMessage" class="notice" role="status">Choose a source folder to get started. Files and embeddings remain local.</div>
+    </section>
+    <section class="stats" aria-label="Index metrics"><div class="metric"><small>Repository</small><strong id="repoName">—</strong><span id="revision">Not indexed</span></div><div class="metric"><small>Source files</small><strong id="filesCount">0</strong><span>Indexed files</span></div><div class="metric"><small>Code chunks</small><strong id="chunkCount">0</strong><span>Searchable snippets</span></div><div class="metric"><small>Embeddings</small><strong id="embeddingCount">0</strong><span id="searchMode">Keyword search</span></div></section>
+    <section class="card workspace" id="chatPanel">
+      <div class="section-heading"><div><h2>Ask your repository</h2><p>Search for relevant code or ask Claude to explain it.</p></div><span class="pill">Read-only</span></div>
+      <div class="mode-row" role="group" aria-label="Assistant mode"><button class="segment selected" data-mode="rag">AI answer</button><button class="segment" data-mode="search">Search only</button><button class="segment" data-mode="agent">Agent tools</button></div>
+      <div id="aiNotice" class="notice warning" role="note"></div>
+      <div id="conversation" class="conversation" aria-live="polite">
+        <div id="welcome" class="welcome"><div class="welcome-icon">⌘</div><h3>What would you like to understand?</h3><p>Ask about classes, API flows, methods, or business logic. Answers include supporting source snippets.</p><div class="suggestions"><button data-question="Explain the order creation flow">Explain the order creation flow</button><button data-question="How is order validation implemented?">How is order validation implemented?</button><button data-question="Find OrderService and its dependencies">Find OrderService and its dependencies</button></div></div>
+      </div>
+      <form id="askForm" class="composer"><label for="question" class="sr-only">Repository question</label><textarea id="question" maxlength="1500" rows="2" placeholder="Ask a question about the indexed code…" required></textarea><div class="composer-footer"><span id="modeHelp">AI answer · requires ANTHROPIC_API_KEY</span><button id="askBtn" class="primary">Ask <span aria-hidden="true">↑</span></button></div></form>
+    </section>
+    <section id="filesPanel" class="card workspace" hidden><div class="section-heading"><div><h2>Source files</h2><p>Inspect indexed snippets without calling the model.</p></div><button id="refreshFiles" class="secondary">Refresh</button></div><div class="file-layout"><div><input id="fileFilter" placeholder="Filter paths…" aria-label="Filter files"><div id="fileList" class="file-list"></div></div><div id="filePreview" class="file-preview"><p class="muted">Select a file.</p></div></div></section>
+    <section id="commitsPanel" class="card workspace" hidden><div class="section-heading"><div><h2>Git history</h2><p>Recent commits in the indexed repository.</p></div><button id="refreshCommits" class="secondary">Refresh</button></div><div id="commitList"></div></section>
+    <footer>CodeTrailForgeAI v2 · Spring Boot 4 · Spring AI 2 · Anthropic Claude · Ollama embeddings · JGit</footer>
+  </main>
+</div>
+</body>
+</html>

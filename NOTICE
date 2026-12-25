@@ -1,0 +1,11 @@
+CodeTrailForgeAI
+Copyright 2026 Vikas Chowdhury
+
+This product is licensed under the Apache License, Version 2.0 (see LICENSE).
+
+This product depends on third-party software that is distributed under its own
+licenses and is NOT bundled in this source repository. When you build the
+executable JAR with Maven, those libraries (Spring Boot, Spring AI, the Anthropic
+Java SDK, Eclipse JGit, Jackson, Netty, Logback and others) are packaged inside
+it, and their license and notice requirements apply to any binary you
+redistribute. See docs/ARCHITECTURE.md (docs/DEPENDENCY_LICENSES.md) for a summary.

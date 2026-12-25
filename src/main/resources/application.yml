@@ -1,0 +1,42 @@
+server:
+  address: 127.0.0.1
+  port: ${CODETRAILFORGEAI_PORT:8080}
+  error:
+    include-message: never
+spring:
+  application:
+    name: CodeTrailForgeAI
+  ai:
+    model:
+      chat: anthropic
+      embedding: ollama
+    anthropic:
+      api-key: ${ANTHROPIC_API_KEY:}
+      timeout: ${CODETRAILFORGEAI_AI_TIMEOUT:15s}
+      max-retries: ${CODETRAILFORGEAI_AI_MAX_RETRIES:0}
+      chat:
+        model: ${CODETRAILFORGEAI_CHAT_MODEL:claude-haiku-5-5}
+        max-tokens: ${CODETRAILFORGEAI_MAX_TOKENS:1024}
+    ollama:
+      base-url: ${OLLAMA_BASE_URL:http://localhost:11434}
+      init:
+        pull-model-strategy: never
+      embedding:
+        model: ${CODETRAILFORGEAI_EMBED_MODEL:nomic-embed-text}
+    tools:
+      limits:
+        max-total-tool-calls: ${CODETRAILFORGEAI_MAX_TOOL_CALLS:3}
+        max-calls-per-tool-default: 3
+        on-limit-exceeded: throw
+  servlet:
+    multipart:
+      enabled: false
+codetrailforgeai:
+  ai:
+    max-evidence-chars: 4700
+    max-snippet-chars: 1200
+    max-tool-snippet-chars: 900
+    max-tool-output-chars: 6000
+    request-timeout: ${CODETRAILFORGEAI_AI_REQUEST_TIMEOUT:60s}
+    max-model-calls: ${CODETRAILFORGEAI_AI_MAX_MODEL_CALLS:4}
+    max-total-tokens: ${CODETRAILFORGEAI_AI_MAX_TOTAL_TOKENS:16000}
