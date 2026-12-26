@@ -19,9 +19,15 @@ jobs:
           distribution: temurin
           java-version: '25'
           cache: maven
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
       # No ANTHROPIC_API_KEY is provided: tests mock all model calls.
       - name: Build and test
         run: ./mvnw -B clean verify
+        shell: bash
+      - name: Markdown renderer tests (Node, no packages)
+        run: node --test src/test/js/markdown.test.js
         shell: bash
       - name: Generate JavaDoc
         run: ./mvnw -B javadoc:javadoc -Dshow=private -Ddoclint=all

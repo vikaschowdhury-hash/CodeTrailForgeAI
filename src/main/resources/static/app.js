@@ -36,11 +36,21 @@ function message(role,text){
   $("welcome").hidden=true;const div=node("div",undefined,"message "+(role==="You"?"user":"assistant"));
   div.append(node("div",role,"role"),node("div",text,"bubble"));$("conversation").append(div);div.scrollIntoView({block:"nearest"});return div;
 }
+/** Shows each evidence item as an expandable block labelled with the server-assigned id; returns Map id -> details element. */
 function addSources(parent,sources){
-  if(!sources?.length)return;parent.append(node("div","Retrieved source evidence","source-title"));
-  sources.forEach((s,i)=>{const details=node("details",undefined,"source");
-    details.append(node("summary","[S"+(i+1)+"] "+s.path+":"+s.startLine+"–"+s.endLine),node("pre",s.content));parent.append(details);
+  const found=new Map();
+  if(!sources?.length)return found;parent.append(node("div","Retrieved source evidence","source-title"));
+  sources.forEach((s,i)=>{const id=s.id||"S"+(i+1);const details=node("details",undefined,"source");details.dataset.sourceId=id;
+    details.append(node("summary","["+id+"] "+s.path+":"+s.startLine+"–"+s.endLine),node("pre",s.content));parent.append(details);
+    if(!found.has(id))found.set(id,details);
   });
+  return found;
+}
+/** Renders a model answer as safe Markdown (DOM construction only) and links [S#] citations to the evidence blocks. */
+function renderAnswer(bubble,text,found){
+  const resolve=id=>found.has(id)?()=>{const d=found.get(id);d.open=true;d.classList.add("flash");d.scrollIntoView({block:"nearest"});setTimeout(()=>d.classList.remove("flash"),1500);}:null;
+  bubble.replaceChildren();bubble.classList.add("markdown");
+  CTFMarkdown.render(document,bubble,CTFMarkdown.parse(text),resolve);
 }
 $("askForm").addEventListener("submit",async e=>{
   e.preventDefault();if(asking||busy)return;const question=$("question").value.trim();if(!question)return;
@@ -50,8 +60,9 @@ $("askForm").addEventListener("submit",async e=>{
     if(mode==="search"){
       const hits=await api("/api/search?q="+encodeURIComponent(question));pending.querySelector(".bubble").textContent=hits.length?"Found "+hits.length+" relevant chunks. Expand a result to inspect the code.":"No matching code found. Try a class or method name.";addSources(pending,hits);
     }else{
-      const r=await api("/api/ask",{method:"POST",body:JSON.stringify({question,agent:mode==="agent"})});pending.querySelector(".bubble").textContent=r.answer;
-      if(r.warning)pending.append(node("div",r.warning,"notice"));addSources(pending,r.sources);
+      const r=await api("/api/ask",{method:"POST",body:JSON.stringify({question,agent:mode==="agent"})});const bubble=pending.querySelector(".bubble");
+      if(r.warning)pending.append(node("div",r.warning,"notice"));
+      const found=addSources(pending,r.sources);renderAnswer(bubble,r.answer,found);
     }
   }catch(e){pending.querySelector(".bubble").textContent=e.message;}
   finally{asking=false;$("askBtn").disabled=$("indexBtn").disabled=$("demoBtn").disabled=false;$("question").focus();pending.scrollIntoView({block:"nearest"});}
@@ -79,3 +90,4 @@ function showAiNotice(){
     :"AI modes are unavailable: ANTHROPIC_API_KEY is not set. Search only still works locally. If you set a key, selected snippets will be sent to "+ai.provider+" in AI modes.";
 }
 api("/api/ai").then(i=>{ai=i;}).catch(()=>{}).finally(showAiNotice);
+api("/api/version").then(v=>{$("appVersion").textContent="v"+v.version;}).catch(()=>{$("appVersion").textContent="";});

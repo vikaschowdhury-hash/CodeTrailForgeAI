@@ -2,6 +2,7 @@ package com.codetrailforgeai.ai;
 
 import com.codetrailforgeai.config.AiLimits;
 import com.codetrailforgeai.index.CodeIndex;
+import com.codetrailforgeai.index.RepositoryOverview;
 import com.codetrailforgeai.service.RepositoryService;
 import jakarta.annotation.PreDestroy;
 import java.util.List;
@@ -40,6 +41,8 @@ public class AssistantService {
     private static final Logger log = LoggerFactory.getLogger(AssistantService.class);
     /** Number of hits retrieved for the prompt evidence. */
     private static final int EVIDENCE_HITS = 5;
+    /** Hit limit for generic repository-overview questions; the evidence character budget still applies, so only small chunks of small repositories fill it. */
+    private static final int OVERVIEW_EVIDENCE_HITS = 12;
     /** Reply text when nothing relevant was indexed. */
     static final String NO_EVIDENCE_TEXT = "No relevant source chunks found. Try a class name, endpoint path or method name.";
     /** Reply text when no API key is configured. */
@@ -63,7 +66,7 @@ public class AssistantService {
     /** Warning shown when the budget was exceeded. */
     static final String BUDGET_WARNING = "Ask a more specific question or use RAG mode; limits are codetrailforgeai.ai.max-model-calls and max-total-tokens.";
     /** Warning attached to successful agent answers. */
-    private static final String AGENT_WARNING = "Tool results may include additional file references; the list below is the initial retrieval.";
+    private static final String AGENT_WARNING = "The evidence list below contains the initial retrieval and any files or snippets the tools returned to the model.";
 
     /** Chat client built once from the auto-configured Claude model. */
     private final ChatClient client;
@@ -124,11 +127,13 @@ public class AssistantService {
      * @param mode    {@link AnswerMode#RAG}, {@link AnswerMode#AGENT}, or {@link AnswerMode#SEARCH} when no model
      *                answer was produced
      * @param answer  model text, or an explanatory message when no model answer was produced
-     * @param sources the evidence chunks actually placed in the prompt, in {@code [S1]..[Sn]} order
+     * @param sources every excerpt actually returned to the model, with its citation id: the initial evidence first
+     *                ({@code S1..Sn}, as written in the prompt), then evidence returned by tools; deduplicated by file and
+     *                line range
      * @param warning additional notice for the user; empty when there is nothing to report
      * @param status  whether the answer is a real model answer or why it is not
      */
-    public record Reply(AnswerMode mode, String answer, List<CodeIndex.Hit> sources, String warning, AnswerStatus status) {
+    public record Reply(AnswerMode mode, String answer, List<CitedSource> sources, String warning, AnswerStatus status) {
         /**
          * Creates a reply without a model answer.
          *
@@ -138,7 +143,7 @@ public class AssistantService {
          * @param warning additional notice, possibly empty
          * @return a {@link AnswerMode#SEARCH} reply
          */
-        public static Reply searchOnly(AnswerStatus status, String answer, List<CodeIndex.Hit> sources, String warning) {
+        public static Reply searchOnly(AnswerStatus status, String answer, List<CitedSource> sources, String warning) {
             return new Reply(AnswerMode.SEARCH, answer, sources, warning, status);
         }
     }
@@ -146,7 +151,7 @@ public class AssistantService {
     /**
      * Answers a question using the current index.
      *
-     * <p>Retrieves up to {@value #EVIDENCE_HITS} hits and renders them with {@link PromptSupport#renderEvidence}
+     * <p>Retrieves up to {@value #EVIDENCE_HITS} hits (or up to {@value #OVERVIEW_EVIDENCE_HITS} for generic overview questions, see {@link RepositoryOverview}) and renders them with {@link PromptSupport#renderEvidence}
      * within the {@link AiLimits} evidence budget. Trusted instructions go in the system message only; the
      * question and the escaped, secret-redacted evidence go in the user message. In agent mode the model may
      * also call {@link ReadOnlyTools}, whose output is capped per request; the number of tool calls is capped by
@@ -167,17 +172,20 @@ public class AssistantService {
      */
     public Reply answer(String question, boolean agentMode) {
         CodeIndex.Snapshot snapshot = repositories.snapshot();
-        List<CodeIndex.Hit> hits = repositories.search(snapshot, question, EVIDENCE_HITS);
+        List<CodeIndex.Hit> hits = RepositoryOverview.isOverviewQuestion(question)
+                ? repositories.overview(snapshot, question, OVERVIEW_EVIDENCE_HITS)
+                : repositories.search(snapshot, question, EVIDENCE_HITS);
         PromptSupport.Evidence evidence = PromptSupport.renderEvidence(hits, limits.maxSnippetChars(), limits.maxEvidenceChars());
-        List<CodeIndex.Hit> sources = evidence.sources();
-        if (sources.isEmpty() && !agentMode) {
-            return Reply.searchOnly(AnswerStatus.NO_EVIDENCE, NO_EVIDENCE_TEXT, sources, "");
+        SourceRegistry registry = new SourceRegistry();
+        registry.seed(evidence.sources(), limits.maxSnippetChars());
+        if (evidence.sources().isEmpty() && !agentMode) {
+            return Reply.searchOnly(AnswerStatus.NO_EVIDENCE, NO_EVIDENCE_TEXT, registry.snapshot(), "");
         }
         if (!configured) {
-            return Reply.searchOnly(AnswerStatus.AI_DISABLED, DISABLED_TEXT, sources, DISABLED_WARNING);
+            return Reply.searchOnly(AnswerStatus.AI_DISABLED, DISABLED_TEXT, registry.snapshot(), DISABLED_WARNING);
         }
         String prompt = PromptSupport.userMessage(snapshot.name(), snapshot.revision(), question, evidence.text());
-        return generate(snapshot, prompt, agentMode, sources);
+        return generate(snapshot, prompt, agentMode, registry);
     }
 
     /**
@@ -192,27 +200,27 @@ public class AssistantService {
      * @param snapshot  the snapshot the request works on; bound to this request's tools
      * @param prompt    the user message
      * @param agentMode whether to expose {@link ReadOnlyTools}
-     * @param sources   the evidence placed in the prompt
+     * @param registry  the request's source registry, already seeded with the initial evidence and shared with the tools
      * @return a model reply, or a search-only reply with the matching {@link AnswerStatus}
      */
-    private Reply generate(CodeIndex.Snapshot snapshot, String prompt, boolean agentMode, List<CodeIndex.Hit> sources) {
+    private Reply generate(CodeIndex.Snapshot snapshot, String prompt, boolean agentMode, SourceRegistry registry) {
         AnswerMode mode = agentMode ? AnswerMode.AGENT : AnswerMode.RAG;
         RequestBudget budget = new RequestBudget(limits);
-        Future<ChatResponse> task = executor.submit(() -> callModel(snapshot, prompt, agentMode, budget));
+        Future<ChatResponse> task = executor.submit(() -> callModel(snapshot, prompt, agentMode, budget, registry));
         Reply reply;
         try {
-            reply = toReply(mode, task.get(limits.requestTimeout().toNanos(), TimeUnit.NANOSECONDS), sources);
+            reply = toReply(mode, task.get(limits.requestTimeout().toNanos(), TimeUnit.NANOSECONDS), registry.snapshot());
         } catch (TimeoutException e) {
             task.cancel(true);
-            reply = Reply.searchOnly(AnswerStatus.TIMEOUT, TIMEOUT_TEXT, sources, TIMEOUT_WARNING);
+            reply = Reply.searchOnly(AnswerStatus.TIMEOUT, TIMEOUT_TEXT, registry.snapshot(), TIMEOUT_WARNING);
         } catch (InterruptedException e) {
             task.cancel(true);
             Thread.currentThread().interrupt();
-            reply = Reply.searchOnly(AnswerStatus.MODEL_FAILED, FAILED_TEXT, sources, FAILED_WARNING);
+            reply = Reply.searchOnly(AnswerStatus.MODEL_FAILED, FAILED_TEXT, registry.snapshot(), FAILED_WARNING);
         } catch (ExecutionException e) {
-            reply = failureReply(e.getCause(), sources);
+            reply = failureReply(e.getCause(), registry.snapshot());
         } catch (RuntimeException e) {
-            reply = failureReply(e, sources);
+            reply = failureReply(e, registry.snapshot());
         }
         logOutcome(mode, reply.status(), budget);
         return reply;
@@ -225,13 +233,15 @@ public class AssistantService {
      * @param prompt    the user message
      * @param agentMode whether to expose {@link ReadOnlyTools}
      * @param budget    the request budget handed to the advisor through the request context
+     * @param registry  the request's source registry shared with the tools
      * @return the chat response
      */
-    private ChatResponse callModel(CodeIndex.Snapshot snapshot, String prompt, boolean agentMode, RequestBudget budget) {
+    private ChatResponse callModel(CodeIndex.Snapshot snapshot, String prompt, boolean agentMode, RequestBudget budget,
+                                  SourceRegistry registry) {
         var spec = client.prompt().system(PromptSupport.SYSTEM_PROMPT).user(prompt)
                 .advisors(a -> a.param(BudgetedToolCallingAdvisor.BUDGET_KEY, budget));
         if (agentMode) {
-            spec.tools(new ReadOnlyTools(snapshot, repositories, limits));
+            spec.tools(new ReadOnlyTools(snapshot, repositories, limits, registry));
         }
         return spec.call().chatResponse();
     }
@@ -244,7 +254,7 @@ public class AssistantService {
      * @return the reply with {@link AnswerStatus#BUDGET_EXCEEDED}, {@link AnswerStatus#TIMEOUT} or
      *         {@link AnswerStatus#MODEL_FAILED}
      */
-    private static Reply failureReply(Throwable failure, List<CodeIndex.Hit> sources) {
+    private static Reply failureReply(Throwable failure, List<CitedSource> sources) {
         for (Throwable t = failure; t != null; t = t.getCause() == t ? null : t.getCause()) {
             if (t instanceof AiBudgetExceededException budgetEx) {
                 return budgetEx.reason() == AiBudgetExceededException.Reason.DEADLINE
@@ -299,7 +309,7 @@ public class AssistantService {
      * @return a tool-limit reply if Spring AI aborted the turn because of the tool-call limit, otherwise the answer
      * @throws IllegalStateException if the response has no text
      */
-    private static Reply toReply(AnswerMode mode, ChatResponse response, List<CodeIndex.Hit> sources) {
+    private static Reply toReply(AnswerMode mode, ChatResponse response, List<CitedSource> sources) {
         if (response == null || response.getResult() == null) {
             throw new IllegalStateException("Empty model response");
         }

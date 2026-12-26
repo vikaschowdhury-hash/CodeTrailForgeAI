@@ -12,6 +12,7 @@ import java.time.Instant;
 import java.util.*;
 import java.util.regex.Matcher;
 import com.codetrailforgeai.index.CodeIndex;
+import com.codetrailforgeai.index.RepositoryOverview;
 import java.util.concurrent.atomic.AtomicReference;
 
 /**
@@ -183,6 +184,18 @@ public class RepositoryService {
             try { vector=embeddings.embed(query); } catch(Exception e) { log.debug("Query embedding failed; using keyword ranking: {}",e.getClass().getSimpleName()); }
         }
         return CodeIndex.search(s,query,vector,max);
+    }
+    /**
+     * Retrieves repository-overview evidence for generic questions; see {@link RepositoryOverview}. Uses no
+     * embeddings and makes no network call, so it works without Ollama.
+     *
+     * @param s     snapshot to read
+     * @param query the user's question
+     * @param max   maximum number of hits (clamped to 1..20)
+     * @return real indexed chunks in overview order; possibly empty
+     */
+    public List<CodeIndex.Hit> overview(CodeIndex.Snapshot s,String query,int max) {
+        return RepositoryOverview.retrieve(s,query,max);
     }
 
     /**

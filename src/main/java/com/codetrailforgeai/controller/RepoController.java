@@ -2,7 +2,10 @@ package com.codetrailforgeai.controller;
 
 import com.codetrailforgeai.ai.AssistantService;
 import com.codetrailforgeai.index.CodeIndex;
+import com.codetrailforgeai.index.RepositoryOverview;
 import com.codetrailforgeai.service.RepositoryService;
+import org.springframework.beans.factory.ObjectProvider;
+import org.springframework.boot.info.BuildProperties;
 import org.springframework.http.*;
 import org.springframework.web.bind.annotation.*;
 import java.nio.file.Path;
@@ -29,13 +32,18 @@ public class RepoController {
     private final RepositoryService repositories;
     /** RAG and agent answer generation. */
     private final AssistantService assistant;
+    /** Version shown in the UI footer. */
+    private final String version;
+    /** Shown when the application was not started from a Maven build (no build-info file). */
+    private static final String UNKNOWN_VERSION = "dev";
     /**
      * Creates the controller.
      *
      * @param repositories index lifecycle, search and Git history
      * @param assistant    RAG and agent answers
+     * @param build        Maven build metadata; absent when the classes were not built by Maven
      */
-    RepoController(RepositoryService repositories,AssistantService assistant){this.repositories=repositories;this.assistant=assistant;}
+    RepoController(RepositoryService repositories,AssistantService assistant,ObjectProvider<BuildProperties> build){this.repositories=repositories;this.assistant=assistant;this.version=build.stream().findFirst().map(BuildProperties::getVersion).orElse(UNKNOWN_VERSION);}
     /**
      * Request body of {@code POST /api/index}.
      *
@@ -118,6 +126,19 @@ public class RepoController {
     @PostMapping("/demo")
     public Status demo(@RequestParam(defaultValue="false") boolean semantic) throws java.io.IOException { return status(repositories.index(Path.of("demo-repository").toAbsolutePath().toString(),semantic)); }
     /**
+     * Application version reply.
+     *
+     * @param version the Maven project version, or {@code "dev"} when not built by Maven
+     */
+    public record Version(String version){}
+    /**
+     * {@code GET /api/version}: the application version from Maven build metadata, shown in the UI footer.
+     *
+     * @return the version; never an error
+     */
+    @GetMapping("/version")
+    public Version version(){return new Version(version);}
+    /**
      * {@code GET /api/ai}: reports the chat provider, model and whether an API key is configured so the UI
      * can show the external-provider notice. The key itself is never returned.
      *
@@ -155,11 +176,11 @@ public class RepoController {
      * {@code GET /api/search}: hybrid keyword and (when embeddings exist) cosine search, without any chat model.
      *
      * @param q the query, 1 to 1500 characters
-     * @return up to 10 non-overlapping hits ordered by score
+     * @return up to 10 non-overlapping hits ordered by score; generic overview questions such as "Explain this repository" use {@link RepositoryOverview} instead of keyword ranking
      * @throws IllegalArgumentException if the query is invalid or nothing is indexed (HTTP 400)
      */
     @GetMapping("/search")
-    public List<CodeIndex.Hit> search(@RequestParam String q){ validate(q);return repositories.search(repositories.snapshot(),q,SEARCH_RESULTS);}
+    public List<CodeIndex.Hit> search(@RequestParam String q){ validate(q);var s=repositories.snapshot();return RepositoryOverview.isOverviewQuestion(q)?repositories.overview(s,q,SEARCH_RESULTS):repositories.search(s,q,SEARCH_RESULTS);}
     /**
      * {@code POST /api/ask}: answers a question with Claude using retrieved evidence, optionally with tools.
      * Model failures and a missing API key are not errors; they produce a {@code "search"} reply. When the key

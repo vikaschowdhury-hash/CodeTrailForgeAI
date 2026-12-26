@@ -3,7 +3,8 @@
 <head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
 <title>CodeTrailForgeAI — Repository Assistant</title>
-<link rel="stylesheet" href="/style.css"><script defer src="/app.js"></script>
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self'; base-uri 'none'; form-action 'none'">
+<link rel="stylesheet" href="/style.css"><script defer src="/markdown.js"></script><script defer src="/app.js"></script>
 </head>
 <body>
 <div class="shell">
@@ -34,7 +35,7 @@
     </section>
     <section id="filesPanel" class="card workspace" hidden><div class="section-heading"><div><h2>Source files</h2><p>Inspect indexed snippets without calling the model.</p></div><button id="refreshFiles" class="secondary">Refresh</button></div><div class="file-layout"><div><input id="fileFilter" placeholder="Filter paths…" aria-label="Filter files"><div id="fileList" class="file-list"></div></div><div id="filePreview" class="file-preview"><p class="muted">Select a file.</p></div></div></section>
     <section id="commitsPanel" class="card workspace" hidden><div class="section-heading"><div><h2>Git history</h2><p>Recent commits in the indexed repository.</p></div><button id="refreshCommits" class="secondary">Refresh</button></div><div id="commitList"></div></section>
-    <footer>CodeTrailForgeAI v2 · Spring Boot 4 · Spring AI 2 · Anthropic Claude · Ollama embeddings · JGit</footer>
+    <footer>CodeTrailForgeAI <span id="appVersion">v…</span> · Spring Boot 4 · Spring AI 2 · Anthropic Claude · Ollama embeddings · JGit</footer>
   </main>
 </div>
 </body>

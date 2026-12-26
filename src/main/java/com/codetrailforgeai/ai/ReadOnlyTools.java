@@ -2,6 +2,7 @@ package com.codetrailforgeai.ai;
 
 import com.codetrailforgeai.config.AiLimits;
 import com.codetrailforgeai.index.CodeIndex;
+import com.codetrailforgeai.security.SensitiveContent;
 import com.codetrailforgeai.service.RepositoryService;
 import java.util.ArrayList;
 import java.util.List;
@@ -24,6 +25,10 @@ import org.springframework.ai.tool.annotation.Tool;
  * the snapshot current at that time, so a concurrent re-index cannot change what a running request sees and
  * budgets are never shared between requests. The snapshot is immutable and the remaining budget is an
  * {@link AtomicInteger}, so one instance may also be called concurrently by parallel tool calls.
+ *
+ * <p><b>Citations:</b> search and file-read results carry a citation id from the request's {@link SourceRegistry}.
+ * An excerpt is registered only after it has been charged to the budget, i.e. only evidence actually returned to
+ * the model can be cited. Commit summaries are not registered because they are not source files.
  */
 public final class ReadOnlyTools {
     /** Maximum characters of one commit subject returned to the model. */
@@ -41,30 +46,45 @@ public final class ReadOnlyTools {
     private final int snippetChars;
     /** Characters of tool output still available to this request. */
     private final AtomicInteger remaining;
+    /** Request-scoped registry that gives every returned excerpt its citation id. */
+    private final SourceRegistry registry;
 
     /**
-     * Binds the tools to a snapshot and an output budget.
+     * Binds the tools to a snapshot, an output budget and a source registry.
+     *
+     * @param snapshot     the index the tools may read
+     * @param repositories used for search and Git history
+     * @param limits       source of the per-item and per-request character budgets
+     * @param registry     request-scoped registry that assigns citation ids to returned excerpts; shared with the
+     *                     initial evidence of the same request
+     */
+    public ReadOnlyTools(CodeIndex.Snapshot snapshot, RepositoryService repositories, AiLimits limits,
+                         SourceRegistry registry) {
+        this.snapshot = snapshot;
+        this.repositories = repositories;
+        this.snippetChars = limits.maxToolSnippetChars();
+        this.remaining = new AtomicInteger(limits.maxToolOutputChars());
+        this.registry = registry;
+    }
+
+    /**
+     * Binds the tools to a snapshot and an output budget with a private, empty source registry.
      *
      * @param snapshot     the index the tools may read
      * @param repositories used for search and Git history
      * @param limits       source of the per-item and per-request character budgets
      */
     public ReadOnlyTools(CodeIndex.Snapshot snapshot, RepositoryService repositories, AiLimits limits) {
-        this.snapshot = snapshot;
-        this.repositories = repositories;
-        this.snippetChars = limits.maxToolSnippetChars();
-        this.remaining = new AtomicInteger(limits.maxToolOutputChars());
+        this(snapshot, repositories, limits, new SourceRegistry());
     }
 
     /**
-     * Prepares one tool text and charges it to the request budget.
+     * Text prepared for one tool item.
      *
-     * @param text raw repository text
-     * @return the sanitized text, or {@code null} when the budget is exhausted (the item must be dropped); the
-     *         last item is shortened to fit the remaining budget
+     * @param forModel the redacted, truncated and escaped text returned to the model
+     * @param forUi    the redacted and equally truncated, unescaped text shown in the evidence panel
      */
-    private String charge(String text) {
-        return charge(text, snippetChars);
+    private record Charged(String forModel, String forUi) {
     }
 
     /**
@@ -72,37 +92,59 @@ public final class ReadOnlyTools {
      *
      * @param text raw repository text
      * @param cap  maximum characters for this item
-     * @return the sanitized text, or {@code null} when the budget is exhausted
+     * @return the sanitized text for the model and the matching display text, or {@code null} when the budget is
+     *         exhausted (the item must be dropped); the last item is shortened to fit the remaining budget
      */
-    private String charge(String text, int cap) {
+    private Charged charge(String text, int cap) {
         while (true) {
             int left = remaining.get();
             if (left <= 0) {
                 return null;
             }
-            String safe = PromptSupport.sanitize(text, Math.min(cap, left));
+            int limit = Math.min(cap, left);
+            String safe = PromptSupport.sanitize(text, limit);
             if (remaining.compareAndSet(left, left - Math.min(left, safe.length()))) {
-                return safe;
+                return new Charged(safe, PromptSupport.truncate(SensitiveContent.redact(text), limit));
             }
         }
+    }
+
+    /**
+     * Charges one excerpt to the budget and registers it, so only evidence actually returned to the model gets
+     * an id.
+     *
+     * @param path      real repository path of the excerpt
+     * @param startLine first line
+     * @param endLine   last line
+     * @param content   raw excerpt text
+     * @param score     relevance score
+     * @return the model-facing source with its citation id, or {@code null} when the budget is exhausted
+     */
+    private CitedSource cite(String path, int startLine, int endLine, String content, double score) {
+        Charged charged = charge(content, snippetChars);
+        if (charged == null) {
+            return null;
+        }
+        String id = registry.register(path, startLine, endLine, charged.forUi(), score);
+        return new CitedSource(id, PromptSupport.safePath(path), startLine, endLine, charged.forModel(), score);
     }
 
     /**
      * Tool: searches the snapshot with the same hybrid ranking as the UI search.
      *
      * @param query model-supplied search text; {@code null} is treated as empty
-     * @return up to {@value #TOOL_HITS} hits with a safe path and sanitized, truncated content, fewer once the
-     *         budget runs out; may be empty
+     * @return up to {@value #TOOL_HITS} hits, each with a citation id, a safe path and sanitized, truncated
+     *         content, fewer once the budget runs out; may be empty
      */
-    @Tool(description = "Find relevant snippets in the indexed repository. Returns paths, line ranges and source text.")
-    public List<CodeIndex.Hit> searchRepository(String query) {
-        List<CodeIndex.Hit> out = new ArrayList<>();
+    @Tool(description = "Find relevant snippets in the indexed repository. Returns ids, paths, line ranges and source text; cite results by id.")
+    public List<CitedSource> searchRepository(String query) {
+        List<CitedSource> out = new ArrayList<>();
         for (var hit : repositories.search(snapshot, query == null ? "" : query, TOOL_HITS)) {
-            String content = charge(hit.content());
-            if (content == null) {
+            CitedSource cited = cite(hit.path(), hit.startLine(), hit.endLine(), hit.content(), hit.score());
+            if (cited == null) {
                 break;
             }
-            out.add(new CodeIndex.Hit(PromptSupport.safePath(hit.path()), hit.startLine(), hit.endLine(), content, hit.score()));
+            out.add(cited);
         }
         return out;
     }
@@ -111,18 +153,18 @@ public final class ReadOnlyTools {
      * Tool: returns indexed chunks of one file by exact repository-relative path.
      *
      * @param path exact path as listed by the index; no normalisation is applied
-     * @return up to the first {@value #TOOL_CHUNKS} chunks of that file with a safe path and sanitized,
-     *         truncated content, fewer once the budget runs out; empty for unknown paths
+     * @return up to the first {@value #TOOL_CHUNKS} chunks of that file, each with a citation id, a safe path and
+     *         sanitized, truncated content, fewer once the budget runs out; empty for unknown paths
      */
-    @Tool(description = "Read indexed snippets of an exact repository-relative source file path. No arbitrary filesystem access.")
-    public List<CodeIndex.Chunk> readIndexedFile(String path) {
-        List<CodeIndex.Chunk> out = new ArrayList<>();
+    @Tool(description = "Read indexed snippets of an exact repository-relative source file path. Returns ids, line ranges and source text; cite results by id. No arbitrary filesystem access.")
+    public List<CitedSource> readIndexedFile(String path) {
+        List<CitedSource> out = new ArrayList<>();
         for (var chunk : CodeIndex.read(snapshot, path).stream().limit(TOOL_CHUNKS).toList()) {
-            String content = charge(chunk.content());
-            if (content == null) {
+            CitedSource cited = cite(chunk.path(), chunk.startLine(), chunk.endLine(), chunk.content(), 0);
+            if (cited == null) {
                 break;
             }
-            out.add(new CodeIndex.Chunk(PromptSupport.safePath(chunk.path()), chunk.startLine(), chunk.endLine(), content));
+            out.add(cited);
         }
         return out;
     }
@@ -137,11 +179,11 @@ public final class ReadOnlyTools {
     public List<RepositoryService.Commit> recentCommits() {
         List<RepositoryService.Commit> out = new ArrayList<>();
         for (var commit : repositories.recentCommits(snapshot)) {
-            String subject = charge(commit.subject(), MAX_COMMIT_SUBJECT_CHARS);
+            Charged subject = charge(commit.subject(), MAX_COMMIT_SUBJECT_CHARS);
             if (subject == null) {
                 break;
             }
-            out.add(new RepositoryService.Commit(commit.id(), subject, commit.date()));
+            out.add(new RepositoryService.Commit(commit.id(), subject.forModel(), commit.date()));
         }
         return out;
     }
